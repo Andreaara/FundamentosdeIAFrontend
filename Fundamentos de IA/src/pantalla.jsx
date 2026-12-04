@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState } from 'react';
 import {
   Upload, CheckCircle2, AlertTriangle, Play, RotateCcw,
   Cpu, GitBranch, BarChart3, FileJson, HelpCircle,
@@ -15,197 +15,263 @@ const MODULOS = [
   { num: 6, title: '6. Comparación', icon: BarChart3 }
 ];
 
-const EXPERIMENTOS_MANUAL = [
-  {
-    id: 'exp_no_informada',
-    titulo: 'Experimento 1: Búsqueda sin heurística (BFS, DFS, UCS)',
-    pregunta: '¿Qué diferencia existe entre minimizar pasos frente a minimizar costo acumulado g(n)?',
-    hipotesis: 'BFS minimiza pasos con costo unitario; UCS minimiza costo acumulado g(n); DFS varía según el orden de expansión.',
-    metricas: 'Costo total g(n), longitud de camino, nodos expandidos y tiempo (ms).',
-    algoritmos: ['BFS', 'DFS', 'UCS']
-  },
-  {
-    id: 'exp_heuristica',
-    titulo: 'Experimento 2: Búsqueda con heurística h(n) (A*, Greedy, UCS)',
-    pregunta: '¿Reduce h(n) los nodos expandidos conservando el costo óptimo?',
-    hipotesis: 'A* mantiene el costo óptimo expandiendo menos nodos con f(n)=g(n)+h(n); Greedy prioriza h(n) sin garantizar optimalidad.',
-    metricas: 'Nodos expandidos, costo total g(n), longitud y éxito bajo misma heurística.',
-    algoritmos: ['A*', 'UCS', 'Greedy']
-  },
-  {
-    id: 'exp_optimizacion',
-    titulo: 'Experimento 3: Optimización local y evolutiva (Hill Climbing / Genético)',
-    pregunta: '¿Cómo influyen laterales, reinicios y población en la solución encontrada?',
-    hipotesis: 'Hill Climbing puede detenerse en óptimos locales o mesetas; los reinicios o el Algoritmo Genético amplían la exploración.',
-    metricas: 'Valor objetivo (fitness), evaluaciones acumuladas, iteraciones/generaciones y terminación.',
-    algoritmos: ['Hill Climbing', 'Algoritmo Genético']
+const API = 'http://127.0.0.1:8000';
+const NOMBRES = {
+  bfs: 'BFS', dfs: 'DFS', ucs: 'UCS', greedy: 'Greedy Best-First', astar: 'A*',
+  hc: 'Hill Climbing', hc_simple: 'Hill Climbing simple', ga: 'Algoritmo Genético'
+};
+const PARAMS_BASE = { gaPopSize: 8, gaGenerations: 10, gaMutationRate: 0.1, hcMaxLateral: 4, seed: 42 };
+const CRITERIOS = ['costo', 'pasos', 'expansiones', 'tiempo', 'memoria', 'valor'];
+
+async function api(ruta, cuerpo) {
+  let res;
+  try {
+    res = await fetch(API + ruta, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo)
+    });
+  } catch {
+    throw new Error('No hay conexión con Python. ¿Está encendido el servidor (uvicorn)?');
   }
-];
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail ?? res.status));
+  }
+  return data;
+}
 
-function VisualizadorSolucion({ problemInfo, algoResult, isUndirected }) {
-  if (!problemInfo || !algoResult) return null;
+function texto(v) {
+  if (v === null || v === undefined || v === '') return '-';
+  if (typeof v === 'boolean') return v ? 'Sí' : 'No';
+  if (typeof v === 'number') return Number.isInteger(v) ? v : Number(v.toFixed(4));
+  if (Array.isArray(v)) return v.length ? v.map(texto).join(' | ') : '-';
+  if (typeof v === 'object') return Object.entries(v).map(([k, x]) => `${k}: ${texto(x)}`).join(', ');
+  return v;
+}
 
-  const { type, nodes = [], adj = {}, grid = [], valoresObjetivo = [] } = problemInfo;
-  const { path = [], expandedOrder = [], found = false } = algoResult;
-
-  if (type === 'optimizacion') {
-    const maxVal = Math.max(...valoresObjetivo, 1);
-    return (
-      <div className="visual-container">
-        <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px', height: '160px', paddingTop: '1rem' }}>
-          {valoresObjetivo.map((val, idx) => {
-            const xVal = nodes[idx] ?? idx;
-            const isSelected = path.includes(`x=${xVal}`) || path.includes(String(xVal));
-            return (
-              <div key={idx} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
-                <small style={{ fontSize: '0.7rem', color: isSelected ? '#10b981' : '#94a3b8' }}>{val}</small>
-                <div
-                  style={{
-                    width: '24px',
-                    height: `${Math.max((val / maxVal) * 110, 8)}px`,
-                    background: isSelected ? '#10b981' : '#6366f1',
-                    borderRadius: '4px 4px 0 0'
-                  }}
-                />
-                <small style={{ fontSize: '0.7rem', color: '#cbd5e1' }}>x={xVal}</small>
-              </div>
-            );
-          })}
-        </div>
-        <small style={{ color: '#94a3b8', marginTop: '0.75rem' }}>
-          Representación del paisaje discreto.
-        </small>
+function Tabla({ filas }) {
+  if (!filas?.length) return null;
+  const columnas = [...new Set(filas.flatMap((f) => Object.keys(f)))];
+  return (
+      <div className="table-wrapper" style={{ marginBottom: '1.25rem', maxHeight: '380px', overflow: 'auto' }}>
+        <table>
+          <thead><tr>{columnas.map((c) => <th key={c}>{c}</th>)}</tr></thead>
+          <tbody>
+          {filas.map((f, i) => (
+              <tr key={i}>{columnas.map((c) => <td key={c}>{c === 'algoritmo' ? NOMBRES[f[c]] : texto(f[c])}</td>)}</tr>
+          ))}
+          </tbody>
+        </table>
       </div>
-    );
-  }
+  );
+}
 
-  if (type === 'laberinto' && grid.length > 0) {
-    const start = path[0];
-    const goal = path[path.length - 1];
+function Convergencia({ series }) {
+  const entradas = Object.entries(series);
+  const todos = entradas.flatMap(([, v]) => v).filter((v) => v !== null);
+  if (!todos.length) return null;
+  const min = Math.min(...todos), rango = Math.max(...todos) - min || 1;
+  const largo = Math.max(...entradas.map(([, v]) => v.length));
+  const colores = ['#6366f1', '#f59e0b', '#10b981'];
+  const x = (i) => 30 + (i * 370) / Math.max(largo - 1, 1);
+  const y = (v) => 130 - ((v - min) * 110) / rango;
+  return (
+      <div className="status-box" style={{ marginBottom: '1rem' }}>
+        <strong>Convergencia (mejor valor por iteración)</strong>
+        <svg viewBox="0 0 420 150" width="100%" style={{ maxWidth: '520px' }}>
+          <text x="2" y="24" fill="#94a3b8" fontSize="10">{texto(min + rango)}</text>
+          <text x="2" y="133" fill="#94a3b8" fontSize="10">{texto(min)}</text>
+          {entradas.map(([nombre, valores], k) => (
+              <g key={nombre}>
+                <polyline fill="none" stroke={colores[k % 3]} strokeWidth="2"
+                          points={valores.map((v, i) => (v === null ? '' : `${x(i)},${y(v)}`)).join(' ')} />
+                {valores.map((v, i) => v !== null && <circle key={i} cx={x(i)} cy={y(v)} r="3" fill={colores[k % 3]} />)}
+                <text x={40 + k * 140} y="147" fill={colores[k % 3]} fontSize="10">{NOMBRES[nombre]}</text>
+              </g>
+          ))}
+        </svg>
+      </div>
+  );
+}
+
+function Barras({ titulo, datos }) {
+  const max = Math.max(...Object.values(datos).map(Math.abs), 0) || 1;
+  return (
+      <div className="status-box">
+        <strong>{titulo}</strong>
+        {Object.entries(datos).map(([a, v]) => (
+            <div key={a} style={{ marginTop: '0.4rem', fontSize: '0.78rem' }}>
+              <span>{NOMBRES[a]}: {texto(v)}</span>
+              <div style={{ height: '8px', width: `${(Math.abs(v) / max) * 100}%`, background: '#6366f1', borderRadius: '4px' }} />
+            </div>
+        ))}
+      </div>
+  );
+}
+
+function VisualizadorSolucion({ info, res, inicio, objetivo }) {
+  if (info.tipo === 'optimizacion') {
+    const max = Math.max(...info.valores.map(Math.abs), 1);
     return (
-      <div className="visual-container">
-        {!found && (
-          <div style={{ color: '#ef4444', fontWeight: 'bold', marginBottom: '0.5rem' }}>
-            Sin camino
-          </div>
-        )}
-        <div className="maze-grid" style={{ gridTemplateColumns: `repeat(${grid[0].length}, 1fr)` }}>
-          {grid.map((row, r) =>
-            row.map((cell, c) => {
-              const coord = `${r},${c}`;
-              const expIdx = expandedOrder.indexOf(coord);
-              let cls = 'maze-cell';
-              if (cell === 1) cls += ' wall';
-              else if (found && coord === start) cls += ' start';
-              else if (found && coord === goal) cls += ' goal';
-              else if (found && path.includes(coord)) cls += ' path';
-              else if (expIdx !== -1) cls += ' visited';
-
+        <div className="visual-container">
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px', height: '160px', overflowX: 'auto' }}>
+            {info.valores.map((val, i) => {
+              const elegido = info.dominio[i] === res.mejorSolucion;
               return (
-                <div key={coord} className={cls}>
-                  <span>{cell === 1 ? 'Muro' : `(${r},${c})`}</span>
-                  {cell === 0 && expIdx !== -1 && <small>#{expIdx + 1}</small>}
-                </div>
+                  <div key={i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                    <small>{val}</small>
+                    <div style={{ width: '24px', height: `${Math.max((Math.abs(val) / max) * 100, 6)}px`, background: elegido ? '#10b981' : '#6366f1' }} />
+                    <small>x={info.dominio[i]}</small>
+                  </div>
               );
-            })
-          )}
+            })}
+          </div>
+          <small>En verde: mejor solución encontrada.</small>
         </div>
-        <div className="legend">
-          <span className="legend-item"><i className="dot" style={{ background: '#10b981' }}></i> Inicio</span>
-          <span className="legend-item"><i className="dot" style={{ background: '#ef4444' }}></i> Objetivo</span>
-          <span className="legend-item"><i className="dot" style={{ background: '#6366f1' }}></i> Ruta</span>
-          <span className="legend-item"><i className="dot" style={{ background: '#f59e0b' }}></i> Expandido</span>
-        </div>
-      </div>
     );
   }
 
-  const width = 420, height = 260, cx = width / 2, cy = height / 2, radius = 95;
-  const coords = {};
-  nodes.forEach((n, idx) => {
-    const angle = (2 * Math.PI * idx) / nodes.length - Math.PI / 2;
-    coords[n] = { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) };
-  });
-
-  const isEdgeActive = (u, v) => {
-    if (!found) return false;
-    for (let i = 0; i < path.length - 1; i++) {
-      if (path[i] === u && path[i + 1] === v) return true;
-      if (isUndirected && path[i] === v && path[i + 1] === u) return true;
-    }
-    return false;
+  const ruta = res.ruta || [];
+  const orden = res.ordenBusqueda || [];
+  const sinCamino = !res.exito && <div style={{ color: '#ef4444', fontWeight: 'bold' }}>Sin camino</div>;
+  const color = (n) => {
+    if (n === inicio) return '#10b981';
+    if (n === objetivo) return '#ef4444';
+    if (ruta.includes(n)) return '#6366f1';
+    if (orden.includes(n)) return '#b45309';
+    return '#1e293b';
   };
 
-  return (
-    <div className="visual-container">
-      {!found && (
-        <div style={{ color: '#ef4444', fontWeight: 'bold', marginBottom: '0.4rem' }}>
-          Sin camino
+  if (info.tipo === 'laberinto') {
+    return (
+        <div className="visual-container">
+          {sinCamino}
+          <div className="maze-grid" style={{ gridTemplateColumns: `repeat(${info.matriz[0].length}, 1fr)` }}>
+            {info.matriz.map((fila, r) => fila.map((celda, c) => {
+              const id = `${r},${c}`;
+              const i = orden.indexOf(id);
+              return (
+                  <div key={id} className={`maze-cell${celda === 1 ? ' wall' : ''}`}
+                       style={celda === 0 ? { background: color(id) } : undefined}>
+                    <span>{celda === 1 ? 'Muro' : `(${id})`}</span>
+                    {i !== -1 && <small>#{i + 1}</small>}
+                  </div>
+              );
+            }))}
+          </div>
+          <small>Verde: inicio · Rojo: objetivo · Morado: ruta · Naranja: explorado</small>
         </div>
-      )}
-      <svg width={width} height={height}>
-        <defs>
-          <marker id="arrow" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
-          </marker>
-          <marker id="arrow-active" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="#6366f1" />
-          </marker>
-        </defs>
+    );
+  }
 
-        {nodes.map((u) =>
-          (adj[u] || []).map(({ node: v, cost }) => {
-            if (!coords[u] || !coords[v]) return null;
-            const active = isEdgeActive(u, v);
-            const mx = (coords[u].x + coords[v].x) / 2;
-            const my = (coords[u].y + coords[v].y) / 2;
+  const R = Math.max(110, info.nodos.length * 11);
+  const lado = 2 * R + 70;
+  const pos = {};
+  info.nodos.forEach((n, i) => {
+    const a = (2 * Math.PI * i) / info.nodos.length - Math.PI / 2;
+    pos[n] = { x: lado / 2 + R * Math.cos(a), y: lado / 2 + R * Math.sin(a) };
+  });
+  const enRuta = (u, v) => ruta.some((n, i) => (n === u && ruta[i + 1] === v) || (info.noDirigido && n === v && ruta[i + 1] === u));
+
+  return (
+      <div className="visual-container">
+        {sinCamino}
+        <svg viewBox={`0 0 ${lado} ${lado}`} width="100%" style={{ maxWidth: '480px' }}>
+          <defs>
+            {['#64748b', '#818cf8'].map((c, i) => (
+                <marker key={c} id={`flecha${i}`} viewBox="0 0 10 10" refX="23" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill={c} />
+                </marker>
+            ))}
+          </defs>
+          {[...info.aristas].sort((a, b) => enRuta(a.de, a.a) - enRuta(b.de, b.a)).map(({ de, a, costo }) => {
+            const activa = enRuta(de, a);
             return (
-              <g key={`${u}-${v}`}>
-                <line
-                  x1={coords[u].x} y1={coords[u].y}
-                  x2={coords[v].x} y2={coords[v].y}
-                  stroke={active ? '#6366f1' : '#475569'}
-                  strokeWidth={active ? 3 : 1.5}
-                  markerEnd={isUndirected ? undefined : (active ? 'url(#arrow-active)' : 'url(#arrow)')}
-                />
-                <rect x={mx - 10} y={my - 8} width="20" height="15" rx="4" fill="#0b1120" />
-                <text x={mx} y={my + 3} textAnchor="middle" fill={active ? '#a5b4fc' : '#94a3b8'} fontSize="11">
-                  {cost}
-                </text>
-              </g>
+                <g key={`${de}>${a}`}>
+                  <line x1={pos[de].x} y1={pos[de].y} x2={pos[a].x} y2={pos[a].y}
+                        stroke={activa ? '#818cf8' : '#475569'} strokeWidth={activa ? 3 : 1.5}
+                        markerEnd={info.noDirigido ? undefined : `url(#flecha${activa ? 1 : 0})`} />
+                  <text x={pos[de].x * 0.6 + pos[a].x * 0.4} y={pos[de].y * 0.6 + pos[a].y * 0.4}
+                        fill="#cbd5e1" fontSize="11" textAnchor="middle" stroke="#0b1120" strokeWidth="3" paintOrder="stroke">{costo}</text>
+                </g>
             );
-          })
-        )}
+          })}
+          {info.nodos.map((n) => (
+              <g key={n}>
+                <circle cx={pos[n].x} cy={pos[n].y} r="17" fill={color(n)} stroke="#94a3b8" strokeWidth="2" />
+                <text x={pos[n].x} y={pos[n].y + 4} textAnchor="middle" fill="#fff" fontSize="12" fontWeight="bold">{n}</text>
+                {orden.includes(n) && <text x={pos[n].x + 16} y={pos[n].y - 14} fill="#fbbf24" fontSize="11">#{orden.indexOf(n) + 1}</text>}
+                {info.evaluacion?.[n] !== undefined && <text x={pos[n].x} y={pos[n].y + 30} textAnchor="middle" fill="#34d399" fontSize="10">f={info.evaluacion[n]}</text>}
+                {info.heuristica?.[n] !== undefined && <text x={pos[n].x} y={pos[n].y - 22} textAnchor="middle" fill="#a5b4fc" fontSize="10">h={info.heuristica[n]}</text>}
+              </g>
+          ))}
+        </svg>
+        <small>Verde: inicio · Rojo: objetivo · Morado: ruta · Naranja: explorado · #: orden</small>
+      </div>
+  );
+}
 
-        {nodes.map((n) => {
-          if (!coords[n]) return null;
-          const isStart = found && path[0] === n;
-          const isGoal = found && path[path.length - 1] === n;
-          const inPath = found && path.includes(n);
-          const expIdx = expandedOrder.indexOf(n);
-
-          let fill = '#1e293b', stroke = '#64748b';
-          if (isStart) { fill = '#10b981'; stroke = '#34d399'; }
-          else if (isGoal) { fill = '#ef4444'; stroke = '#f87171'; }
-          else if (inPath) { fill = '#6366f1'; stroke = '#818cf8'; }
-          else if (expIdx !== -1) { fill = '#78350f'; stroke = '#f59e0b'; }
-
-          return (
-            <g key={n}>
-              <circle cx={coords[n].x} cy={coords[n].y} r="17" fill={fill} stroke={stroke} strokeWidth="2.5" />
-              <text x={coords[n].x} y={coords[n].y + 4} textAnchor="middle" fill="#fff" fontSize="12" fontWeight="bold">
-                {n}
-              </text>
-              {expIdx !== -1 && (
-                <text x={coords[n].x + 15} y={coords[n].y - 12} fill="#fbbf24" fontSize="10" fontWeight="bold">
-                  #{expIdx + 1}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-    </div>
+function CampoPregunta({ q, valor, onChange, info }) {
+  const nodos = info?.nodos || [];
+  if (q.id === 'start' || q.id === 'goal') {
+    return (
+        <select value={valor ?? ''} onChange={(e) => onChange(e.target.value)}>
+          <option value="">{q.porDefecto === '' ? 'Sin objetivo' : 'Selecciona…'}</option>
+          {nodos.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+    );
+  }
+  if (q.tipo === 'opcion') {
+    return (
+        <select value={valor ?? ''} onChange={(e) => onChange(e.target.value)}>
+          <option value="">Selecciona…</option>
+          {q.opciones.map((o) => <option key={o.valor ?? o} value={o.valor ?? o}>{o.texto ?? o}</option>)}
+        </select>
+    );
+  }
+  if (q.tipo === 'booleano') {
+    return (
+        <select value={valor === undefined ? '' : String(valor)} onChange={(e) => onChange(e.target.value === '' ? undefined : e.target.value === 'true')}>
+          <option value="">Selecciona…</option>
+          <option value="true">Sí</option>
+          <option value="false">No</option>
+        </select>
+    );
+  }
+  if (q.tipo === 'numero') {
+    return <input type="number" min="0" value={valor ?? ''} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))} />;
+  }
+  if (q.tipo === 'costos') {
+    return (
+        <div className="grid-2">
+          {Object.keys(q.porDefecto).map((mov) => (
+              <label key={mov} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <input type="checkbox" checked={valor?.[mov] !== undefined}
+                       onChange={(e) => {
+                         const nuevo = { ...valor };
+                         if (e.target.checked) nuevo[mov] = 1; else delete nuevo[mov];
+                         onChange(nuevo);
+                       }} />
+                {mov}
+                <input type="number" min="0" style={{ width: '80px' }} disabled={valor?.[mov] === undefined}
+                       value={valor?.[mov] ?? ''} onChange={(e) => onChange({ ...valor, [mov]: Number(e.target.value) })} />
+              </label>
+          ))}
+        </div>
+    );
+  }
+  return (
+      <div className="grid-2">
+        {nodos.map((n) => (
+            <label key={n}>h({n})
+              <input type="number" min="0" value={valor?.[n] ?? ''}
+                     onChange={(e) => {
+                       const nuevo = { ...valor };
+                       if (e.target.value === '') delete nuevo[n]; else nuevo[n] = Number(e.target.value);
+                       onChange(nuevo);
+                     }} />
+            </label>
+        ))}
+      </div>
   );
 }
 
@@ -213,648 +279,364 @@ export default function App() {
   const [activeStep, setActiveStep] = useState(1);
   const [fileName, setFileName] = useState('');
   const [rawJsonText, setRawJsonText] = useState('');
-  const [parsedJson, setParsedJson] = useState(null);
-  const [validation, setValidation] = useState(null);
-
-  const [startNode, setStartNode] = useState('');
-  const [goalNode, setGoalNode] = useState('');
-  const [goalType, setGoalType] = useState('costo_minimo');
-  const [isUndirected, setIsUndirected] = useState(false);
-  const [useHeuristicSearch, setUseHeuristicSearch] = useState(false);
-  const [mazeAllowDiagonal, setMazeAllowDiagonal] = useState(false);
-  const [mazeStepCost, setMazeStepCost] = useState(1);
-
-  const [hcDirection, setHcDirection] = useState('minimizar');
-  const [hcAllowLateral, setHcAllowLateral] = useState(true);
-  const [hcMaxSteps, setHcMaxSteps] = useState(15);
-  const [hcRestarts, setHcRestarts] = useState(1);
-
-  const [gaDirection, setGaDirection] = useState('maximizar');
-  const [gaPopSize, setGaPopSize] = useState(8);
-  const [gaGenerations, setGaGenerations] = useState(10);
-  const [gaMutationRate, setGaMutationRate] = useState(0.2);
-
-  const [selectedExpId, setSelectedExpId] = useState('exp_no_informada');
+  const [problema, setProblema] = useState(null);
+  const [info, setInfo] = useState(null);
+  const [respuestas, setRespuestas] = useState({});
+  const [borrador, setBorrador] = useState({});
+  const [consulta, setConsulta] = useState(null);
+  const [expIdx, setExpIdx] = useState(0);
   const [selectedAlgos, setSelectedAlgos] = useState([]);
-
-  const [results, setResults] = useState(null);
-  const [conclusionData, setConclusionData] = useState(null);
+  const [params, setParams] = useState(PARAMS_BASE);
+  const [criterio, setCriterio] = useState('costo');
+  const [salida, setSalida] = useState(null);
   const [activeAlgoTab, setActiveAlgoTab] = useState('');
+  const [error, setError] = useState('');
+  const [cargando, setCargando] = useState(false);
 
   const handleReset = () => {
-    setActiveStep(1);
-    setFileName('');
-    setRawJsonText('');
-    setParsedJson(null);
-    setValidation(null);
-    setSelectedAlgos([]);
-    setResults(null);
-    setConclusionData(null);
-    setActiveAlgoTab('');
+    setActiveStep(1); setFileName(''); setRawJsonText(''); setProblema(null); setInfo(null);
+    setRespuestas({}); setBorrador({}); setConsulta(null); setSelectedAlgos([]);
+    setParams(PARAMS_BASE); setSalida(null); setError('');
   };
 
-  const prepararEstructuraDesdeJSON = (data) => {
-    if (data?.tipo === 'optimizacion' && Array.isArray(data.valores_objetivo)) {
-      const min = data.dominio?.min ?? 0;
-      const paso = data.dominio?.paso ?? 1;
-      const nodes = data.valores_objetivo.map((_, idx) => String(min + idx * paso));
-      setStartNode(nodes[0] || '0');
-      setGoalNode('');
-      setSelectedExpId('exp_optimizacion');
-      setSelectedAlgos(['Hill Climbing', 'Algoritmo Genético']);
-      return {
-        valid: true,
-        type: 'optimizacion',
-        label: 'Optimización Discreta',
-        nodes,
-        valoresObjetivo: data.valores_objetivo,
-        hasCosts: true,
-        hasHeuristic: false,
-        isAmbiguousDir: false,
-        heuristicNote: 'Definida en Python según esquema de optimización'
-      };
-    }
+  const intentar = async (accion) => {
+    setError(''); setCargando(true);
+    try { await accion(); } catch (e) { setError(e.message); }
+    setCargando(false);
+  };
 
-    if (data && Array.isArray(data.laberinto) && Array.isArray(data.laberinto[0])) {
-      const libres = [];
-      data.laberinto.forEach((row, r) => {
-        row.forEach((cell, c) => {
-          if (cell === 0) libres.push(`${r},${c}`);
-        });
-      });
-      setStartNode(libres[0] || '0,0');
-      setGoalNode(libres[libres.length - 1] || '0,0');
-      setSelectedExpId('exp_no_informada');
-      setSelectedAlgos(['BFS', 'DFS']);
-      return {
-        valid: true,
-        type: 'laberinto',
-        label: `Laberinto (${data.laberinto.length}x${data.laberinto[0].length})`,
-        grid: data.laberinto,
-        nodes: libres,
-        adj: {},
-        hasCosts: false,
-        hasHeuristic: true,
-        isAmbiguousDir: false,
-        heuristicNote: 'Heurística disponible para búsqueda informada'
-      };
+  // Valida el archivo y pide al sistema experto lo que falte
+  const consultar = async (datos, nuevas) => {
+    const analisis = await api('/api/analizar', {
+      problemInfo: datos, isUndirected: Boolean(nuevas.isUndirected), moveCosts: nuevas.moveCosts ?? null
+    });
+    const c = await api('/api/sistema-experto', { problemInfo: datos, respuestas: nuevas });
+    setInfo({ ...analisis, noDirigido: Boolean(nuevas.isUndirected) || analisis.reciproco });
+    setRespuestas(nuevas);
+    setConsulta(c);
+    setSalida(null);
+    setBorrador(Object.fromEntries(c.preguntas.filter((q) => q.porDefecto !== null).map((q) => [q.id, q.porDefecto])));
+    if (c.listo) {
+      elegirExperimento(c, 0);
+      setActiveStep(4);
     }
+  };
 
-    const grafoObj = data?.grafo && typeof data.grafo === 'object' ? data.grafo : data;
-    if (grafoObj && typeof grafoObj === 'object' && !Array.isArray(grafoObj)) {
-      const nodes = Object.keys(grafoObj);
-      const hasHeuristic = Boolean(data?.heuristica && typeof data.heuristica === 'object');
-      setStartNode(nodes[0] || '');
-      setGoalNode(nodes[nodes.length - 1] || '');
-      setUseHeuristicSearch(hasHeuristic);
-      setSelectedExpId(hasHeuristic ? 'exp_heuristica' : 'exp_no_informada');
-      setSelectedAlgos(hasHeuristic ? ['A*', 'UCS', 'Greedy'] : ['BFS', 'DFS', 'UCS']);
-      return {
-        valid: true,
-        type: 'grafo',
-        label: hasHeuristic ? 'Grafo con Heurística' : 'Grafo / Estructura en JSON',
-        nodes,
-        adj: {},
-        hasCosts: true,
-        hasHeuristic,
-        isAmbiguousDir: true,
-        heuristicNote: hasHeuristic ? 'Contiene bloque heuristica' : 'Sin bloque heuristica en JSON'
-      };
-    }
-
-    return {
-      valid: false,
-      error: 'JSON sin estructura válida reconocida.'
-    };
+  const elegirExperimento = (c, i) => {
+    const exp = c.experimentos[i];
+    setExpIdx(i);
+    setSelectedAlgos(exp?.peticion.selectedAlgos ?? []);
+    setCriterio(exp?.peticion.criterio ?? 'costo');
   };
 
   const handleFileUpload = (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const text = ev.target.result;
+      const contenido = ev.target.result;
+      handleReset();
       setFileName(file.name);
-      setRawJsonText(text);
-      setResults(null);
-      setConclusionData(null);
-
-      try {
-        const json = JSON.parse(text);
-        setParsedJson(json);
-        setValidation(prepararEstructuraDesdeJSON(json));
+      setRawJsonText(contenido);
+      setActiveStep(2);
+      intentar(async () => {
+        let json;
+        try { json = JSON.parse(contenido); } catch (err) { throw new Error(`JSON mal formado: ${err.message}`); }
+        await consultar(json, {});
+        setProblema(json);
         setActiveStep(2);
-      } catch (err) {
-        setParsedJson(null);
-        setValidation({ valid: false, error: `JSON mal formado: ${err.message}` });
-        setActiveStep(2);
-      }
+      });
     };
     reader.readAsText(file);
   };
 
-  const expActual = useMemo(
-    () => EXPERIMENTOS_MANUAL.find((x) => x.id === selectedExpId) || EXPERIMENTOS_MANUAL[0],
-    [selectedExpId]
-  );
+  const responder = () => intentar(() => {
+    const faltan = consulta.preguntas.filter((q) => {
+      const v = borrador[q.id];
+      if (q.id === 'goal' && q.porDefecto === '') return false;
+      if (q.tipo === 'tabla') return Object.keys(v ?? {}).length < info.nodos.length;
+      return v === undefined || v === '';
+    });
+    if (faltan.length) throw new Error(`Falta contestar: ${faltan.map((q) => q.texto).join(' ')}`);
+    return consultar(problema, { ...respuestas, ...borrador });
+  });
 
-  // Punto de enlace listo para conectar con tu carpeta de Python dentro del proyecto
-  const handleEjecutarConPython = async () => {
-    if (!parsedJson || selectedAlgos.length === 0) return;
+  const cambiarRespuestas = () => intentar(async () => {
+    await consultar(problema, {});
+    setActiveStep(3);
+  });
 
-    const payload = {
-      archivo: fileName,
-      datos: parsedJson,
-      experimento: expActual.id,
-      configuracion: {
-        inicio: startNode,
-        objetivo: goalNode,
-        criterio: goalType,
-        no_dirigido: isUndirected,
-        usar_heuristica: useHeuristicSearch,
-        laberinto: {
-          permitir_diagonales: mazeAllowDiagonal,
-          costo_movimiento: mazeStepCost
-        },
-        hill_climbing: {
-          direccion: hcDirection,
-          permitir_laterales: hcAllowLateral,
-          max_pasos: hcMaxSteps,
-          reinicios: hcRestarts
-        },
-        algoritmo_genetico: {
-          direccion: gaDirection,
-          poblacion: gaPopSize,
-          generaciones: gaGenerations,
-          mutacion: gaMutationRate
-        },
-        algoritmos: selectedAlgos
-      }
-    };
-
-    // Aquí conectas tu puente hacia la carpeta de Python del proyecto
-    // y guardas el diccionario por algoritmo en `setResults(...)` y la conclusión en `setConclusionData(...)`
-    console.log('Configuración lista para enviar a Python:', payload);
+  const ejecutar = () => intentar(async () => {
+    const exp = consulta.experimentos[expIdx];
+    const data = await api('/api/experimento', {
+      ...exp.peticion, ...params, criterio, selectedAlgos, problemInfo: problema
+    });
+    setSalida({ ...data, experimento: exp });
+    setActiveAlgoTab(selectedAlgos[0]);
     setActiveStep(5);
+  });
+
+  const descargarReporte = () => {
+    const { experimento: exp } = salida;
+    const encabezado = [
+      `Pregunta: ${exp.preguntaExperimental}`, `Hipótesis: ${exp.hipotesis}`,
+      ...exp.reglasActivadas.map((r) => `Regla ${r.id}: SI ${r.si} ENTONCES ${r.entonces}. ${r.justificacion}`)
+    ].join('\n\n');
+    const url = URL.createObjectURL(new Blob([`${encabezado}\n\n${salida.comparacion.reporteMarkdown}`], { type: 'text/markdown' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = `reporte_${fileName.replace('.json', '')}.md`; a.click();
+    URL.revokeObjectURL(url);
   };
 
-  const listaAlgoritmos = [
-    { id: 'BFS', label: 'BFS', reqH: false, onlyOpt: false, noOpt: true },
-    { id: 'DFS', label: 'DFS', reqH: false, onlyOpt: false, noOpt: true },
-    { id: 'UCS', label: 'UCS', reqH: false, onlyOpt: false, noOpt: true },
-    { id: 'Greedy', label: 'Greedy Best-First', reqH: true, onlyOpt: false, noOpt: true },
-    { id: 'A*', label: 'A*', reqH: true, onlyOpt: false, noOpt: true },
-    { id: 'Hill Climbing', label: 'Hill Climbing', reqH: false, onlyOpt: false, noOpt: false },
-    { id: 'Algoritmo Genético', label: 'Algoritmo Genético', reqH: false, onlyOpt: true, noOpt: false }
-  ];
+  const exp = consulta?.experimentos?.[expIdx];
+  const cur = salida?.resultados?.[activeAlgoTab];
+  const comp = salida?.comparacion;
+  const opcionesAlgos = consulta?.listo
+      ? [...new Set([...(exp?.algoritmos.map((a) => a.nombre) ?? []), ...consulta.descartados.filter((d) => d.compatible).map((d) => d.algoritmo)])]
+      : [];
 
   return (
-    <div>
-      <header className="topbar">
-        <div className="topbar-title">
-          <div className="logo-box"><Cpu size={20} color="white" /></div>
-          <div>
-            <h1>Sistema Experto de Búsqueda y Optimización</h1>
-            <p>Interfaz Gráfica · Carpeta de Algoritmos en Python</p>
+      <div>
+        <header className="topbar">
+          <div className="topbar-title">
+            <div className="logo-box"><Cpu size={20} color="white" /></div>
+            <div>
+              <h1>Sistema Experto de Búsqueda y Optimización</h1>
+              <p>Interfaz Gráfica · Algoritmos en Python</p>
+            </div>
           </div>
-        </div>
-        <button className="btn" onClick={handleReset}>
-          <RotateCcw size={15} /> Reiniciar Proceso
-        </button>
-      </header>
+          <button className="btn" onClick={handleReset}><RotateCcw size={15} /> Reiniciar Proceso</button>
+        </header>
 
-      <main className="container">
-        <nav className="stepper">
-          {MODULOS.map((m) => {
-            const Icon = m.icon;
-            const disabled =
-              (m.num === 2 && !fileName) ||
-              ((m.num === 3 || m.num === 4) && !validation?.valid) ||
-              ((m.num === 5 || m.num === 6) && !results);
-            return (
-              <button
-                key={m.num}
-                className={`step-btn ${activeStep === m.num ? 'active' : ''}`}
-                disabled={disabled}
-                onClick={() => setActiveStep(m.num)}
-              >
-                <Icon size={15} /> {m.title}
-              </button>
-            );
-          })}
-        </nav>
-
-        {activeStep === 1 && (
-          <section className="card">
-            <div className="card-header">
-              <h2><Upload size={18} /> Módulo 1: Carga de Datos (.json)</h2>
-            </div>
-
-            <div className="grid-2">
-              <label className="dropzone">
-                <FileJson size={36} color="#6366f1" />
-                <strong>Sube tu archivo .json</strong>
-                <small style={{ color: '#94a3b8' }}>
-                  Grafos, árboles, laberintos o esquemas de optimización.
-                </small>
-                <input type="file" accept=".json" onChange={handleFileUpload} />
-              </label>
-
-              <div className="status-box">
-                {!fileName ? (
-                  <div style={{ textAlign: 'center', color: '#94a3b8' }}>
-                    <Info size={26} style={{ marginBottom: '0.4rem' }} />
-                    <p>Selecciona un archivo <code>.json</code> para comenzar.</p>
-                  </div>
-                ) : (
-                  <div>
-                    <strong>Archivo recibido: {fileName}</strong>
-                    <pre style={{ marginTop: '0.5rem', maxHeight: '160px', overflow: 'auto', fontSize: '0.78rem', background: '#0b1120', padding: '0.6rem', borderRadius: '6px' }}>
-                      {rawJsonText}
-                    </pre>
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {activeStep === 2 && validation && (
-          <section className="card">
-            <div className="card-header">
-              <h2><ShieldCheck size={18} /> Módulo 2: Resumen de Validación</h2>
-              <label className="btn" style={{ cursor: 'pointer' }}>
-                <Upload size={14} /> Cambiar archivo .json
-                <input type="file" accept=".json" onChange={handleFileUpload} style={{ display: 'none' }} />
-              </label>
-            </div>
-
-            {!validation.valid ? (
-              <div className="alert-error">
-                <strong><AlertTriangle size={16} /> Error en {fileName}</strong>
-                <p style={{ marginTop: '0.4rem', fontSize: '0.88rem' }}>{validation.error}</p>
-              </div>
-            ) : (
-              <div>
-                <div className="alert-success">
-                  <strong><CheckCircle2 size={16} /> Archivo cargado: {fileName}</strong>
-                  <div className="info-grid">
-                    <div className="info-pill"><span>Tipo</span>{validation.label}</div>
-                    <div className="info-pill"><span>Elementos</span>{validation.nodes?.length ?? 0}</div>
-                    <div className="info-pill" style={{ gridColumn: 'span 2' }}>
-                      <span>Heurística / Dominio</span>{validation.heuristicNote}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ marginTop: '1.25rem', textAlign: 'right' }}>
-                  <button className="btn btn-primary" onClick={() => setActiveStep(3)}>
-                    Continuar a Preguntas <ArrowRight size={15} />
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-        )}
-
-        {activeStep === 3 && validation?.valid && (
-          <section className="card">
-            <div className="card-header">
-              <h2><HelpCircle size={18} /> Módulo 3: Preguntas Contextuales</h2>
-            </div>
-
-            {validation.type === 'grafo' && validation.isAmbiguousDir && (
-              <div className="form-group">
-                <label>Interpretación de dirección del grafo</label>
-                <select value={isUndirected ? 'no_dirigido' : 'dirigido'} onChange={(e) => setIsUndirected(e.target.value === 'no_dirigido')}>
-                  <option value="dirigido">Dirigido</option>
-                  <option value="no_dirigido">No dirigido</option>
-                </select>
-              </div>
-            )}
-
-            {validation.type === 'laberinto' && (
-              <div className="grid-2" style={{ marginBottom: '0.75rem' }}>
-                <div className="form-group">
-                  <label>Movimientos autorizados</label>
-                  <select value={mazeAllowDiagonal ? '8' : '4'} onChange={(e) => setMazeAllowDiagonal(e.target.value === '8')}>
-                    <option value="4">4 direcciones</option>
-                    <option value="8">8 direcciones</option>
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label>Costo por movimiento</label>
-                  <input type="number" min="1" value={mazeStepCost} onChange={(e) => setMazeStepCost(Number(e.target.value))} />
-                </div>
-              </div>
-            )}
-
-            {validation.type !== 'optimizacion' ? (
-              <>
-                <div className="grid-2">
-                  <div className="form-group">
-                    <label>{validation.type === 'laberinto' ? 'Inicio (fila, columna)' : 'Nodo inicial'}</label>
-                    <select value={startNode} onChange={(e) => setStartNode(e.target.value)}>
-                      {(validation.nodes || []).map((n) => (
-                        <option key={n} value={n}>{validation.type === 'laberinto' ? `(${n})` : n}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label>{validation.type === 'laberinto' ? 'Destino (fila, columna)' : 'Nodo objetivo'}</label>
-                    <select value={goalNode} onChange={(e) => setGoalNode(e.target.value)}>
-                      {(validation.nodes || []).map((n) => (
-                        <option key={n} value={n}>{validation.type === 'laberinto' ? `(${n})` : n}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="form-group">
-                  <label>Criterio del problema</label>
-                  <select value={goalType} onChange={(e) => setGoalType(e.target.value)}>
-                    <option value="pasos_minimos">Menor número de pasos</option>
-                    <option value="costo_minimo">Menor costo acumulado g(n)</option>
-                    <option value="optimizacion_local">Optimización local (Hill Climbing)</option>
-                  </select>
-                </div>
-
-                {validation.hasHeuristic && goalType !== 'optimizacion_local' && (
-                  <div className="form-group">
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <input
-                        type="checkbox"
-                        checked={useHeuristicSearch}
-                        onChange={(e) => setUseHeuristicSearch(e.target.checked)}
-                      />
-                      Usar heurística h(n) para búsqueda informada
-                    </label>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="form-group">
-                <label>Estado inicial (x)</label>
-                <select value={startNode} onChange={(e) => setStartNode(e.target.value)}>
-                  {(validation.nodes || []).map((n) => (
-                    <option key={n} value={n}>x = {n}</option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {(goalType === 'optimizacion_local' || validation.type === 'optimizacion' || selectedAlgos.includes('Hill Climbing')) && (
-              <div style={{ padding: '0.85rem', background: '#0b1120', borderRadius: '8px', border: '1px solid #334155', marginBottom: '0.75rem' }}>
-                <strong style={{ fontSize: '0.82rem', color: '#fbbf24', display: 'block', marginBottom: '0.5rem' }}>
-                  Parámetros de Hill Climbing
-                </strong>
-                <div className="grid-2" style={{ gap: '0.5rem', marginBottom: '0.5rem' }}>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Sentido</label>
-                    <select value={hcDirection} onChange={(e) => setHcDirection(e.target.value)}>
-                      <option value="minimizar">Minimizar</option>
-                      <option value="maximizar">Maximizar</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Reinicios</label>
-                    <input type="number" min="0" max="20" value={hcRestarts} onChange={(e) => setHcRestarts(Number(e.target.value))} />
-                  </div>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <input type="checkbox" checked={hcAllowLateral} onChange={(e) => setHcAllowLateral(e.target.checked)} />
-                    Permitir laterales
-                  </label>
-                  <span>
-                    Máx. pasos: <input type="number" style={{ width: '60px' }} value={hcMaxSteps} onChange={(e) => setHcMaxSteps(Number(e.target.value))} />
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {validation.type === 'optimizacion' && (
-              <div style={{ padding: '0.85rem', background: '#0b1120', borderRadius: '8px', border: '1px solid #334155' }}>
-                <strong style={{ fontSize: '0.82rem', color: '#34d399', display: 'block', marginBottom: '0.5rem' }}>
-                  Parámetros de Algoritmo Genético
-                </strong>
-                <div className="grid-2" style={{ gap: '0.5rem' }}>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Objetivo</label>
-                    <select value={gaDirection} onChange={(e) => setGaDirection(e.target.value)}>
-                      <option value="maximizar">Maximizar fitness</option>
-                      <option value="minimizar">Minimizar fitness</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label style={{ fontSize: '0.75rem', color: '#94a3b8' }}>Población / Gen. / Mutación</label>
-                    <div style={{ display: 'flex', gap: '4px' }}>
-                      <input type="number" min="4" max="100" value={gaPopSize} onChange={(e) => setGaPopSize(Number(e.target.value))} title="Población" />
-                      <input type="number" min="1" max="100" value={gaGenerations} onChange={(e) => setGaGenerations(Number(e.target.value))} title="Generaciones" />
-                      <input type="number" step="0.05" min="0" max="1" value={gaMutationRate} onChange={(e) => setGaMutationRate(Number(e.target.value))} title="Mutación" />
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div style={{ marginTop: '1.25rem', textAlign: 'right' }}>
-              <button className="btn btn-primary" onClick={() => setActiveStep(4)}>
-                Continuar a Inferencia <ArrowRight size={15} />
-              </button>
-            </div>
-          </section>
-        )}
-
-        {activeStep === 4 && validation?.valid && (
-          <section className="card">
-            <div className="card-header">
-              <h2><GitBranch size={18} /> Módulo 4: Experimento y Algoritmos</h2>
-            </div>
-
-            <div className="form-group">
-              <label>Experimento</label>
-              <select value={selectedExpId} onChange={(e) => setSelectedExpId(e.target.value)}>
-                {EXPERIMENTOS_MANUAL.map((exp) => (
-                  <option key={exp.id} value={exp.id}>{exp.titulo}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="inference-box" style={{ marginBottom: '1rem' }}>
-              <p><strong>Pregunta:</strong> {expActual.pregunta}</p>
-              <p style={{ marginTop: '0.35rem' }}><strong>Hipótesis:</strong> {expActual.hipotesis}</p>
-              <p style={{ marginTop: '0.35rem' }}><strong>Métricas:</strong> {expActual.metricas}</p>
-            </div>
-
-            <label style={{ display: 'block', fontSize: '0.82rem', color: '#94a3b8', marginBottom: '0.5rem' }}>
-              Algoritmos seleccionados:
-            </label>
-            <div className="btn-group" style={{ flexWrap: 'wrap' }}>
-              {listaAlgoritmos.map((a) => {
-                const isOpt = validation.type === 'optimizacion';
-                const disabled = (a.reqH && !validation.hasHeuristic) || (a.onlyOpt && !isOpt) || (a.noOpt && isOpt);
-                const active = selectedAlgos.includes(a.id);
-                return (
-                  <button
-                    key={a.id}
-                    disabled={disabled}
-                    className={`algo-chip ${active ? 'selected' : ''}`}
-                    onClick={() =>
-                      setSelectedAlgos((prev) =>
-                        prev.includes(a.id) ? prev.filter((x) => x !== a.id) : [...prev, a.id]
-                      )
-                    }
-                  >
-                    {a.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div style={{ marginTop: '1.25rem', textAlign: 'right' }}>
-              <button className="btn btn-primary" onClick={handleEjecutarConPython} disabled={selectedAlgos.length === 0}>
-                <Play size={16} /> Ejecutar ({selectedAlgos.length})
-              </button>
-            </div>
-          </section>
-        )}
-
-        {activeStep === 5 && results && (
-          <section className="card">
-            <div className="card-header">
-              <h2><Layers size={18} /> Módulo 5: Resultados y Trazabilidad</h2>
-              <div className="btn-group">
-                {Object.keys(results).map((key) => (
-                  <button
-                    key={key}
-                    className={`algo-chip ${activeAlgoTab === key ? 'selected' : ''}`}
-                    onClick={() => setActiveAlgoTab(key)}
-                  >
-                    {key}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {results[activeAlgoTab] && (() => {
-              const cur = results[activeAlgoTab];
+        <main className="container">
+          <nav className="stepper">
+            {MODULOS.map((m) => {
+              const Icon = m.icon;
+              const disabled =
+                  (m.num === 2 && !fileName) ||
+                  (m.num === 3 && !problema) ||
+                  (m.num === 4 && !(problema && consulta?.listo)) ||
+                  (m.num >= 5 && !salida);
               return (
-                <div>
-                  <div className="metrics-row">
-                    <div className="metric-card"><span>Estado</span><strong style={{ color: cur.found ? '#10b981' : '#ef4444' }}>{cur.found ? 'Éxito' : 'Sin camino'}</strong></div>
-                    <div className="metric-card"><span>Costo / Valor</span><strong>{cur.found ? cur.cost : 'N/A'}</strong></div>
-                    <div className="metric-card"><span>Pasos / Gen.</span><strong>{cur.stepsCount ?? 0}</strong></div>
-                    <div className="metric-card"><span>Expandidos / Eval.</span><strong>{cur.expandedCount ?? 0}</strong></div>
-                    <div className="metric-card"><span>Tiempo</span><strong>{cur.timeMs ?? 0} ms</strong></div>
-                  </div>
+                  <button key={m.num} className={`step-btn ${activeStep === m.num ? 'active' : ''}`}
+                          disabled={disabled} onClick={() => setActiveStep(m.num)}>
+                    <Icon size={15} /> {m.title}
+                  </button>
+              );
+            })}
+          </nav>
 
-                  <div className="grid-2" style={{ marginBottom: '1.25rem' }}>
-                    <VisualizadorSolucion problemInfo={validation} algoResult={cur} isUndirected={isUndirected} />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                      <div className="status-box">
-                        <strong style={{ fontSize: '0.82rem', color: '#a5b4fc', marginBottom: '0.4rem' }}>Ruta / Solución:</strong>
-                        <div>
-                          {cur.found && (cur.path || []).length > 0
-                            ? cur.path.map((n, i) => <span key={i} className="path-badge">{n}</span>)
-                            : 'Sin camino'}
+          {error && <div className="alert-error" style={{ marginBottom: '1rem' }}><strong><AlertTriangle size={16} /> {error}</strong></div>}
+          {cargando && <p>Procesando…</p>}
+
+          {activeStep === 1 && (
+              <section className="card">
+                <div className="card-header"><h2><Upload size={18} /> Módulo 1: Carga de Datos (.json)</h2></div>
+                <label className="dropzone">
+                  <FileJson size={36} color="#6366f1" />
+                  <strong>Sube tu archivo .json</strong>
+                  <small style={{ color: '#94a3b8' }}>Grafos, árboles, laberintos o esquemas de optimización.</small>
+                  <input type="file" accept=".json" onChange={handleFileUpload} />
+                </label>
+              </section>
+          )}
+
+          {activeStep === 2 && (
+              <section className="card">
+                <div className="card-header">
+                  <h2><ShieldCheck size={18} /> Módulo 2: Resumen de Validación</h2>
+                  <label className="btn" style={{ cursor: 'pointer' }}>
+                    <Upload size={14} /> Cambiar archivo .json
+                    <input type="file" accept=".json" onChange={handleFileUpload} style={{ display: 'none' }} />
+                  </label>
+                </div>
+                {problema && info && (
+                    <div className="alert-success">
+                      <strong><CheckCircle2 size={16} /> Archivo válido: {fileName}</strong>
+                      <div className="info-grid">
+                        <div className="info-pill"><span>Tipo</span>{info.tipo}</div>
+                        <div className="info-pill"><span>Elementos</span>{info.nodos?.length ?? info.valores?.length}</div>
+                        {info.tipo === 'grafo' && (
+                            <>
+                              <div className="info-pill"><span>Ponderado</span>{texto(info.ponderado)}</div>
+                              <div className="info-pill"><span>Conexiones recíprocas</span>{texto(info.reciproco)}</div>
+                              <div className="info-pill"><span>Es árbol</span>{texto(info.es_arbol)}</div>
+                              <div className="info-pill"><span>Heurística</span>{info.heuristica ? 'Incluida' : 'No incluida'}</div>
+                            </>
+                        )}
+                      </div>
+                      {info.avisos.map((a) => <p key={a}><Info size={14} /> {a}</p>)}
+                    </div>
+                )}
+                <pre style={{ maxHeight: '180px', overflow: 'auto', fontSize: '0.78rem', background: '#0b1120', padding: '0.6rem', borderRadius: '6px' }}>{rawJsonText}</pre>
+                {problema && (
+                    <div style={{ textAlign: 'right' }}>
+                      <button className="btn btn-primary" onClick={() => setActiveStep(consulta.listo ? 4 : 3)}>Continuar <ArrowRight size={15} /></button>
+                    </div>
+                )}
+              </section>
+          )}
+
+          {activeStep === 3 && consulta && (
+              <section className="card">
+                <div className="card-header">
+                  <h2><HelpCircle size={18} /> Módulo 3: Preguntas Contextuales</h2>
+                  <button className="btn" onClick={cambiarRespuestas}>Empezar preguntas de nuevo</button>
+                </div>
+                {consulta.preguntas.map((q) => (
+                    <div className="form-group" key={q.id}>
+                      <label>{q.texto}</label>
+                      <CampoPregunta q={q} info={info} valor={borrador[q.id]}
+                                     onChange={(v) => setBorrador((b) => ({ ...b, [q.id]: v }))} />
+                    </div>
+                ))}
+                {consulta.listo ? <p>Todas las preguntas están contestadas.</p> : (
+                    <div style={{ textAlign: 'right' }}>
+                      <button className="btn btn-primary" disabled={cargando} onClick={responder}>Responder <ArrowRight size={15} /></button>
+                    </div>
+                )}
+              </section>
+          )}
+
+          {activeStep === 4 && consulta?.listo && (
+              <section className="card">
+                <div className="card-header">
+                  <h2><GitBranch size={18} /> Módulo 4: Inferencia y Experimento</h2>
+                  <button className="btn" onClick={cambiarRespuestas}>Diseñar otro experimento</button>
+                </div>
+                {consulta.datosRequeridos.map((d) => <div key={d} className="alert-error">{d}</div>)}
+                {exp && (
+                    <>
+                      <div className="inference-box" style={{ marginBottom: '1rem' }}>
+                        <p><strong>Pregunta:</strong> {exp.preguntaExperimental}</p>
+                        <p><strong>Hipótesis:</strong> {exp.hipotesis}</p>
+                        {exp.reglasActivadas.map((r) => (
+                            <p key={r.id}><strong>Regla {r.id}:</strong> SI {r.si} ENTONCES {r.entonces}. {r.justificacion}</p>
+                        ))}
+                        <ul>{exp.algoritmos.map((a) => <li key={a.nombre}><strong>{NOMBRES[a.nombre]}:</strong> {a.utilidad}</li>)}</ul>
+                        <p><strong>Métricas:</strong> {exp.metricas.join(', ')}</p>
+                        <p><strong>Condiciones comunes:</strong> {exp.condicionesComunes}</p>
+                      </div>
+                      <details style={{ marginBottom: '1rem' }}>
+                        <summary>Algoritmos descartados</summary>
+                        <ul>{consulta.descartados.map((d) => <li key={d.algoritmo}>{NOMBRES[d.algoritmo]}: {d.motivo}</li>)}</ul>
+                      </details>
+                      <div className="btn-group" style={{ flexWrap: 'wrap', marginBottom: '1rem' }}>
+                        {opcionesAlgos.map((a) => (
+                            <button key={a} className={`algo-chip ${selectedAlgos.includes(a) ? 'selected' : ''}`}
+                                    onClick={() => setSelectedAlgos((p) => (p.includes(a) ? p.filter((x) => x !== a) : [...p, a]))}>
+                              {NOMBRES[a]}
+                            </button>
+                        ))}
+                      </div>
+                      <div className="grid-2">
+                        <div className="form-group">
+                          <label>Criterio de comparación</label>
+                          <select value={criterio} onChange={(e) => setCriterio(e.target.value)}>
+                            {CRITERIOS.map((c) => <option key={c} value={c}>{c}</option>)}
+                          </select>
+                        </div>
+                        {[['seed', 'Semilla'],
+                          ...(selectedAlgos.includes('hc') ? [['hcMaxLateral', 'Límite de laterales']] : []),
+                          ...(selectedAlgos.includes('ga') ? [['gaPopSize', 'Población'], ['gaGenerations', 'Generaciones'], ['gaMutationRate', 'Mutación (0 a 1)']] : [])
+                        ].map(([k, t]) => (
+                            <div className="form-group" key={k}>
+                              <label>{t}</label>
+                              <input type="number" step={k === 'gaMutationRate' ? 0.05 : 1} value={params[k]}
+                                     onChange={(e) => setParams((p) => ({ ...p, [k]: Number(e.target.value) }))} />
+                            </div>
+                        ))}
+                      </div>
+                      <div style={{ textAlign: 'right' }}>
+                        <button className="btn btn-primary" onClick={ejecutar} disabled={cargando || !selectedAlgos.length}>
+                          <Play size={16} /> Ejecutar ({selectedAlgos.length})
+                        </button>
+                      </div>
+                    </>
+                )}
+              </section>
+          )}
+
+          {activeStep === 5 && salida && (
+              <section className="card">
+                <div className="card-header">
+                  <h2><Layers size={18} /> Módulo 5: Resultados y Trazabilidad</h2>
+                  <div className="btn-group">
+                    {Object.keys(salida.resultados).map((k) => (
+                        <button key={k} className={`algo-chip ${activeAlgoTab === k ? 'selected' : ''}`} onClick={() => setActiveAlgoTab(k)}>{NOMBRES[k]}</button>
+                    ))}
+                  </div>
+                </div>
+                {cur?.noEjecutado && <div className="alert-error">No se ejecutó: {cur.motivo}</div>}
+                {cur && !cur.noEjecutado && (
+                    <div>
+                      <div className="metrics-row">
+                        {(activeAlgoTab === 'ga'
+                                ? [['Mejor solución', cur.mejorSolucion], ['Fitness', cur.mejorValor], ['Generaciones', cur.iteraciones], ['Evaluaciones', cur.evaluaciones]]
+                                : [['Estado', cur.exito ? 'Éxito' : 'Sin camino'], ['Costo total', cur.costoTotal], ['Longitud', cur.longitud], ['Expandidos', cur.nodosExpandidos], ['Iteraciones', cur.iteraciones],
+                                  ...(cur.evaluaciones !== undefined ? [['Mejor valor', cur.mejorValor], ['Evaluaciones', cur.evaluaciones], ['Reinicios', cur.reinicios]] : [])]
+                        ).concat([['Tiempo (ms)', cur.tiempoMs], ['Memoria (KB)', cur.memoriaKb]]).map(([t, v]) => (
+                            <div className="metric-card" key={t}><span>{t}</span><strong>{texto(v)}</strong></div>
+                        ))}
+                      </div>
+                      <div className="grid-2" style={{ marginBottom: '1.25rem' }}>
+                        <VisualizadorSolucion info={info} res={cur} inicio={salida.configuracion.start} objetivo={salida.configuracion.goal} />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                          {cur.ruta && (
+                              <div className="status-box">
+                                <strong>Ruta / Solución:</strong>
+                                <div>{cur.exito ? cur.ruta.map((n, i) => <span key={i} className="path-badge">{n}</span>) : 'Sin camino'}</div>
+                              </div>
+                          )}
+                          {cur.ordenBusqueda && (
+                              <div className="status-box">
+                                <strong>Orden de búsqueda ({cur.criterioOrden}):</strong>
+                                <p style={{ fontFamily: 'monospace' }}>{cur.ordenBusqueda.join(' → ')}</p>
+                              </div>
+                          )}
+                          <div className="status-box"><strong>Condición de terminación:</strong><p>{cur.terminacion}</p></div>
                         </div>
                       </div>
-                      <div className="status-box">
-                        <strong style={{ fontSize: '0.82rem', color: '#fcd34d', marginBottom: '0.4rem' }}>Secuencia de Búsqueda / Estados:</strong>
-                        <p style={{ fontSize: '0.82rem', fontFamily: 'monospace' }}>
-                          {(cur.expandedOrder || []).join(' → ') || 'Ninguno'}
-                        </p>
-                      </div>
-                      <div className="status-box">
-                        <strong style={{ fontSize: '0.82rem', color: '#94a3b8' }}>Condición de Terminación:</strong>
-                        <p style={{ fontSize: '0.85rem' }}>{cur.termination || '-'}</p>
-                      </div>
+                      {cur.convergencia && <Convergencia series={{ [activeAlgoTab]: cur.convergencia }} />}
+                      <h4>Tabla de iteraciones ({NOMBRES[activeAlgoTab]})</h4>
+                      <Tabla filas={cur.traza} />
                     </div>
-                  </div>
-
-                  <h4 style={{ fontSize: '0.85rem', marginBottom: '0.5rem', color: '#94a3b8' }}>
-                    Tabla de Iteraciones ({cur.name || activeAlgoTab})
-                  </h4>
-                  <div className="table-wrapper">
-                    <table>
-                      <thead>
-                        <tr>
-                          {(cur.columns || []).map((col, i) => (
-                            <th key={i}>{col}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(cur.trace || []).map((row, rIdx) => (
-                          <tr key={rIdx}>
-                            {(Array.isArray(row) ? row : Object.values(row)).map((cell, cIdx) => (
-                              <td key={cIdx}>{cell}</td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div style={{ marginTop: '1.25rem', textAlign: 'right' }}>
-                    <button className="btn btn-primary" onClick={() => setActiveStep(6)}>
-                      Ver Comparación <ArrowRight size={15} />
-                    </button>
-                  </div>
+                )}
+                <div style={{ textAlign: 'right' }}>
+                  <button className="btn btn-primary" onClick={() => setActiveStep(6)}>Ver Comparación <ArrowRight size={15} /></button>
                 </div>
-              );
-            })()}
-          </section>
-        )}
+              </section>
+          )}
 
-        {activeStep === 6 && results && (
-          <section className="card">
-            <div className="card-header">
-              <h2><Award size={18} /> Módulo 6: Comparación de Resultados</h2>
-            </div>
-
-            <div className="table-wrapper" style={{ marginBottom: '1.25rem' }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Algoritmo</th>
-                    <th>Éxito</th>
-                    <th>Costo / Valor</th>
-                    <th>Pasos / Gen.</th>
-                    <th>Expandidos / Eval.</th>
-                    <th>Tiempo (ms)</th>
-                    <th>Terminación</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.values(results).map((r) => (
-                    <tr key={r.name}>
-                      <td><strong>{r.name}</strong></td>
-                      <td>{r.found ? 'Sí' : 'No'}</td>
-                      <td>{r.found ? r.cost : 'N/A'}</td>
-                      <td>{r.stepsCount ?? 0}</td>
-                      <td>{r.expandedCount ?? 0}</td>
-                      <td>{r.timeMs ?? 0}</td>
-                      <td>{r.termination || '-'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {conclusionData && (
-              <div className="inference-box">
-                <p><strong>Criterio prioritario:</strong> {conclusionData.criterio}</p>
-                <p style={{ marginTop: '0.35rem' }}><strong>Resultados medidos:</strong> {conclusionData.resultadosMedidos}</p>
-                <p style={{ marginTop: '0.35rem' }}><strong>Algoritmo favorecido:</strong> {conclusionData.favorecido}</p>
-                <p style={{ marginTop: '0.35rem' }}><strong>Justificación:</strong> {conclusionData.justificacion}</p>
-                <p style={{ marginTop: '0.35rem', color: '#94a3b8' }}><strong>Limitaciones:</strong> {conclusionData.limitaciones}</p>
-              </div>
-            )}
-          </section>
-        )}
-      </main>
-    </div>
+          {activeStep === 6 && comp && (
+              <section className="card">
+                <div className="card-header">
+                  <h2><Award size={18} /> Módulo 6: Comparación de Resultados</h2>
+                  {comp.reporteMarkdown && <button className="btn" onClick={descargarReporte}>Descargar reporte</button>}
+                </div>
+                {!comp.conclusion ? <div className="alert-error">{comp.motivo}</div> : (
+                    <>
+                      <Tabla filas={comp.tabla} />
+                      <div className="grid-2" style={{ marginBottom: '1rem' }}>
+                        {Object.entries(comp.graficas).filter(([k]) => k !== 'convergencia').map(([k, v]) => <Barras key={k} titulo={k} datos={v} />)}
+                      </div>
+                      {comp.graficas.convergencia && <Convergencia series={comp.graficas.convergencia} />}
+                      <div className="inference-box">
+                        <p><strong>Criterio prioritario:</strong> {comp.conclusion.criterioPrioritario}</p>
+                        <p><strong>Resultados medidos:</strong> {comp.conclusion.resultadosMedidos}</p>
+                        <p><strong>Algoritmo favorecido:</strong> {comp.conclusion.algoritmoFavorecido}</p>
+                        <p><strong>Justificación:</strong> {comp.conclusion.justificacion}</p>
+                        <p><strong>Limitaciones:</strong> {comp.conclusion.limitaciones.join(' ')}</p>
+                      </div>
+                    </>
+                )}
+                <div style={{ marginTop: '1rem', textAlign: 'right' }}>
+                  <button className="btn btn-primary" onClick={cambiarRespuestas}>Diseñar otro experimento</button>
+                </div>
+              </section>
+          )}
+        </main>
+      </div>
   );
 }
